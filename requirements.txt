@@ -1,5 +1,4 @@
 streamlit
 google-genai
 python-dotenv
-mcp[cli]
-uv
+mcp>=1.0,<2

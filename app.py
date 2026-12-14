@@ -2,6 +2,7 @@
 import asyncio
 import os
 import shutil
+import traceback
 import streamlit as st
 
 from dotenv import load_dotenv
@@ -13,7 +14,7 @@ from mcp.client.stdio import stdio_client
 
 
 # =====================================================
-# 1. CONFIGURATION
+# 1. PAGE CONFIGURATION
 # =====================================================
 
 st.set_page_config(
@@ -28,17 +29,14 @@ load_dotenv()
 API_KEY = os.getenv("GEMINI_API_KEY")
 
 if not API_KEY:
-    try:
-        API_KEY = st.secrets["GEMINI_API_KEY"]
-    except Exception:
-        API_KEY = None
+    API_KEY = st.secrets.get("GEMINI_API_KEY", "")
 
 if not API_KEY:
     st.error("Gemini API key is missing. Configure Streamlit Secrets.")
     st.stop()
 
-    
 MODEL_NAME = "gemini-3.5-flash-lite"
+
 
 # =====================================================
 # 2. PROFESSIONAL CSS
@@ -46,6 +44,7 @@ MODEL_NAME = "gemini-3.5-flash-lite"
 
 st.markdown("""
 <style>
+
 .stApp {
     background: #f4f7fb;
 }
@@ -62,7 +61,6 @@ st.markdown("""
     font-size: 34px;
     font-weight: 800;
     color: #10243b;
-    margin-bottom: 2px;
 }
 
 .subtitle {
@@ -72,7 +70,7 @@ st.markdown("""
 }
 
 .hero {
-    background: linear-gradient(120deg, #10243b, #24527a);
+    background: linear-gradient(120deg,#10243b,#24527a);
     padding: 30px;
     border-radius: 18px;
     color: white;
@@ -81,13 +79,10 @@ st.markdown("""
 
 .hero h2 {
     color: white;
-    margin: 0;
-    font-size: 27px;
 }
 
 .hero p {
     color: #dbeafe;
-    margin-bottom: 0;
 }
 
 .tool-card {
@@ -101,36 +96,46 @@ st.markdown("""
 
 .tool-card h4 {
     color: #10243b;
-    margin: 5px 0;
 }
 
 .tool-card p {
     color: #64748b;
     font-size: 13px;
-    margin: 0;
-}
-
-div.stButton > button {
-    border-radius: 10px;
-    font-weight: 600;
-}
-
-.stChatMessage {
-    border-radius: 14px;
 }
 
 .footer {
     text-align: center;
     color: #94a3b8;
     font-size: 12px;
-    padding: 25px 0;
+    padding: 25px;
 }
+
 </style>
 """, unsafe_allow_html=True)
 
 
 # =====================================================
-# 3. MCP + GEMINI FUNCTION
+# 3. ERROR DETAILS
+# =====================================================
+
+def format_exception(error, level=0):
+
+    lines = [
+        f"{type(error).__name__}: {error}"
+    ]
+
+    if isinstance(error, BaseExceptionGroup):
+        for index, sub_error in enumerate(error.exceptions, 1):
+            lines.append(
+                f"\nSub-error {index}:\n"
+                + format_exception(sub_error, level + 1)
+            )
+
+    return "\n".join(lines)
+
+
+# =====================================================
+# 4. MCP + GEMINI
 # =====================================================
 
 async def ask_src_ai(question, conversation_context=""):
@@ -139,7 +144,17 @@ async def ask_src_ai(question, conversation_context=""):
 
     if not uv_path:
         raise RuntimeError(
-            "UV not found. Run: python -m pip install uv"
+            "UV executable not found. Check requirements.txt."
+        )
+
+    server_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "server.py"
+    )
+
+    if not os.path.exists(server_path):
+        raise FileNotFoundError(
+            f"MCP server file not found: {server_path}"
         )
 
     server_params = StdioServerParameters(
@@ -150,7 +165,7 @@ async def ask_src_ai(question, conversation_context=""):
             "mcp==2.3.0",
             "mcp",
             "run",
-            "server.py"
+            server_path
         ],
         env=os.environ.copy()
     )
@@ -170,7 +185,9 @@ async def ask_src_ai(question, conversation_context=""):
             ]
 
             if not tool_names:
-                raise RuntimeError("No MCP tools found.")
+                raise RuntimeError(
+                    "MCP server connected but no tools were found."
+                )
 
             chat = gemini.aio.chats.create(
                 model=MODEL_NAME,
@@ -179,9 +196,9 @@ async def ask_src_ai(question, conversation_context=""):
                     tools=[session],
                     system_instruction=(
                         "You are SRC AI, a mathematical assistant. "
-                        "Use the available MCP calculator tools for "
-                        "arithmetic calculations. Never invent a "
-                        "calculation result. Explain the answer clearly."
+                        "Use the available MCP tools for calculations. "
+                        "Do not invent calculation results. "
+                        "Explain the answer clearly."
                     )
                 )
             )
@@ -190,22 +207,22 @@ async def ask_src_ai(question, conversation_context=""):
 
             if conversation_context:
                 prompt = (
-                    "Previous conversation for context:\n"
+                    "Previous conversation:\n"
                     + conversation_context
-                    + "\n\nCurrent question: "
+                    + "\nCurrent question:\n"
                     + question
                 )
 
             response = await chat.send_message(prompt)
 
             return (
-                response.text or "No text response received.",
+                response.text or "No response received from Gemini.",
                 tool_names
             )
 
 
 # =====================================================
-# 4. VOICE TRANSCRIPTION
+# 5. VOICE TRANSCRIPTION
 # =====================================================
 
 def transcribe_audio(audio_file):
@@ -220,8 +237,8 @@ def transcribe_audio(audio_file):
     response = gemini.models.generate_content(
         model=MODEL_NAME,
         contents=[
-            "Transcribe the spoken words accurately. "
-            "Return only the transcribed text.",
+            "Transcribe the spoken mathematical question. "
+            "Return only the recognized words.",
             audio_part
         ]
     )
@@ -230,24 +247,24 @@ def transcribe_audio(audio_file):
 
 
 # =====================================================
-# 5. SESSION STATE
+# 6. SESSION STATE
 # =====================================================
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-if "pending_question" not in st.session_state:
-    st.session_state.pending_question = ""
+if "voice_question" not in st.session_state:
+    st.session_state.voice_question = ""
 
 
 # =====================================================
-# 6. SIDEBAR
+# 7. SIDEBAR
 # =====================================================
 
 with st.sidebar:
 
     st.markdown("# 🎓 SRC AI")
-    st.markdown("### Smart Calculator Assistant")
+    st.markdown("### Smart Calculator")
 
     st.divider()
 
@@ -262,7 +279,7 @@ with st.sidebar:
 
     st.divider()
 
-    st.markdown("### 🛠️ AVAILABLE MCP TOOLS")
+    st.markdown("### 🛠️ MCP TOOLS")
 
     st.markdown("""
     - ➕ Addition
@@ -273,16 +290,16 @@ with st.sidebar:
 
     st.divider()
 
-    if st.button("🗑️ Clear Conversation", use_container_width=True):
+    if st.button("🗑️ Clear Conversation"):
         st.session_state.messages = []
-        st.session_state.pending_question = ""
+        st.session_state.voice_question = ""
         st.rerun()
 
     st.caption("SRC AI | FDP Demonstration")
 
 
 # =====================================================
-# 7. MAIN HEADER
+# 8. HEADER
 # =====================================================
 
 st.markdown(
@@ -300,14 +317,14 @@ st.markdown(
 st.markdown("""
 <div class="hero">
     <h2>👋 Hello! How can I help you?</h2>
-    <p>Ask mathematical questions naturally using text or voice.
-    SRC AI will use MCP tools to perform calculations.</p>
+    <p>Ask mathematical questions using text or voice.
+    SRC AI uses MCP tools to perform calculations.</p>
 </div>
 """, unsafe_allow_html=True)
 
 
 # =====================================================
-# 8. MCP TOOL CARDS
+# 9. TOOL CARDS
 # =====================================================
 
 cols = st.columns(4)
@@ -322,6 +339,7 @@ tool_data = [
 for col, item in zip(cols, tool_data):
 
     with col:
+
         st.markdown(f"""
         <div class="tool-card">
             <div style="font-size:28px">{item[0]}</div>
@@ -331,11 +349,8 @@ for col, item in zip(cols, tool_data):
         """, unsafe_allow_html=True)
 
 
-st.write("")
-
-
 # =====================================================
-# 9. CHAT HISTORY
+# 10. CHAT HISTORY
 # =====================================================
 
 st.markdown("### 💬 Conversation")
@@ -354,7 +369,7 @@ for message in st.session_state.messages:
 
 
 # =====================================================
-# 10. PROCESS QUESTION
+# 11. PROCESS QUESTION
 # =====================================================
 
 def process_question(question):
@@ -364,13 +379,11 @@ def process_question(question):
     if not question:
         return
 
-    # Show user question
     st.session_state.messages.append({
         "role": "user",
         "content": question
     })
 
-    # Keep previous conversation as context
     previous = st.session_state.messages[:-1]
 
     context = "\n".join(
@@ -380,46 +393,46 @@ def process_question(question):
 
     with st.chat_message("assistant"):
 
-        with st.spinner(
-            "SRC AI is connecting to Gemini and MCP..."
-        ):
+        try:
 
-            try:
+            with st.spinner(
+                "SRC AI is connecting to Gemini and MCP..."
+            ):
 
                 answer, tools = asyncio.run(
                     ask_src_ai(question, context)
                 )
 
-                st.markdown(answer)
+            st.markdown(answer)
 
-                st.caption(
-                    "MCP tools available: " + ", ".join(tools)
-                )
+            st.caption(
+                "MCP tools available: " + ", ".join(tools)
+            )
 
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": answer,
-                    "tools": tools
-                })
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": answer,
+                "tools": tools
+            })
 
-            except Exception as error:
+        except Exception as error:
 
-                error_message = str(error)
+            details = format_exception(error)
 
-                st.error(
-                    "Unable to process your question."
-                )
+            st.error("Unable to process your question.")
 
-                st.warning(error_message)
+            st.markdown("**Detailed error information:**")
 
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": "Error: " + error_message
-                })
+            st.code(details, language="text")
+
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": "Error: " + details
+            })
 
 
 # =====================================================
-# 11. TEXT INPUT
+# 12. TEXT INPUT
 # =====================================================
 
 question = st.chat_input(
@@ -431,7 +444,7 @@ if question:
 
 
 # =====================================================
-# 12. VOICE INPUT
+# 13. VOICE INPUT
 # =====================================================
 
 st.divider()
@@ -448,32 +461,36 @@ if audio_file:
 
     if st.button("🚀 Process Voice Question"):
 
-        with st.spinner("Converting speech to text..."):
+        try:
 
-            try:
+            with st.spinner("Converting speech to text..."):
 
                 spoken_question = transcribe_audio(audio_file)
 
-                if spoken_question:
+            if spoken_question:
 
-                    st.success(
-                        "Recognized: " + spoken_question
-                    )
-
-                    process_question(spoken_question)
-
-                else:
-                    st.warning("No speech detected.")
-
-            except Exception as error:
-
-                st.error(
-                    "Voice processing failed: " + str(error)
+                st.success(
+                    "Recognized: " + spoken_question
                 )
+
+                process_question(spoken_question)
+
+            else:
+
+                st.warning("No speech detected.")
+
+        except Exception as error:
+
+            st.error("Voice transcription failed.")
+
+            st.code(
+                format_exception(error),
+                language="text"
+            )
 
 
 # =====================================================
-# 13. FOOTER
+# 14. FOOTER
 # =====================================================
 
 st.markdown("""

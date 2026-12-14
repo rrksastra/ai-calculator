@@ -1,3 +1,6 @@
+
+import sys
+import traceback
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("FDP Calculator Server")
@@ -30,4 +33,9 @@ def divide(a: float, b: float) -> float:
 
 
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    try:
+        print("SRC AI MCP server starting...", file=sys.stderr)
+        mcp.run(transport="stdio")
+    except BaseException:
+        traceback.print_exc(file=sys.stderr)
+        raise

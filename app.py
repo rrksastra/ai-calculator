@@ -1,7 +1,7 @@
 
 import asyncio
 import os
-import shutil
+import sys
 import traceback
 import streamlit as st
 
@@ -26,10 +26,13 @@ st.set_page_config(
 
 load_dotenv()
 
-API_KEY = os.getenv("GEMINI_API_KEY")
+API_KEY = os.getenv("GEMINI_API_KEY", "")
 
 if not API_KEY:
-    API_KEY = st.secrets.get("GEMINI_API_KEY", "")
+    try:
+        API_KEY = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        API_KEY = ""
 
 if not API_KEY:
     st.error("Gemini API key is missing. Configure Streamlit Secrets.")
@@ -118,55 +121,42 @@ st.markdown("""
 # 3. ERROR DETAILS
 # =====================================================
 
-def format_exception(error, level=0):
+def format_exception(error):
 
-    lines = [
-        f"{type(error).__name__}: {error}"
-    ]
+    lines = [f"{type(error).__name__}: {error}"]
 
     if isinstance(error, BaseExceptionGroup):
         for index, sub_error in enumerate(error.exceptions, 1):
             lines.append(
                 f"\nSub-error {index}:\n"
-                + format_exception(sub_error, level + 1)
+                + format_exception(sub_error)
             )
 
     return "\n".join(lines)
 
 
 # =====================================================
-# 4. MCP + GEMINI
+# 4. MCP + GEMINI CONNECTION
 # =====================================================
 
 async def ask_src_ai(question, conversation_context=""):
 
-    uv_path = shutil.which("uv")
-
-    if not uv_path:
-        raise RuntimeError(
-            "UV executable not found. Check requirements.txt."
-        )
-
+    # Locate server.py in the same folder as app.py
     server_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "server.py"
     )
 
-    if not os.path.exists(server_path):
+    if not os.path.isfile(server_path):
         raise FileNotFoundError(
-            f"MCP server file not found: {server_path}"
+            f"server.py not found: {server_path}. "
+            "Place server.py in the same GitHub folder as app.py."
         )
 
+    # Start MCP server using the current Python environment
     server_params = StdioServerParameters(
-        command=uv_path,
-        args=[
-            "run",
-            "--with",
-            "mcp==2.3.0",
-            "mcp",
-            "run",
-            server_path
-        ],
+        command=sys.executable,
+        args=[server_path],
         env=os.environ.copy()
     )
 
@@ -185,9 +175,7 @@ async def ask_src_ai(question, conversation_context=""):
             ]
 
             if not tool_names:
-                raise RuntimeError(
-                    "MCP server connected but no tools were found."
-                )
+                raise RuntimeError("No MCP tools found.")
 
             chat = gemini.aio.chats.create(
                 model=MODEL_NAME,
@@ -196,8 +184,8 @@ async def ask_src_ai(question, conversation_context=""):
                     tools=[session],
                     system_instruction=(
                         "You are SRC AI, a mathematical assistant. "
-                        "Use the available MCP tools for calculations. "
-                        "Do not invent calculation results. "
+                        "Use available MCP tools for calculations. "
+                        "Never invent calculation results. "
                         "Explain the answer clearly."
                     )
                 )
@@ -317,8 +305,10 @@ st.markdown(
 st.markdown("""
 <div class="hero">
     <h2>👋 Hello! How can I help you?</h2>
-    <p>Ask mathematical questions using text or voice.
-    SRC AI uses MCP tools to perform calculations.</p>
+    <p>
+        Ask mathematical questions using text or voice.
+        SRC AI uses MCP tools to perform calculations.
+    </p>
 </div>
 """, unsafe_allow_html=True)
 
